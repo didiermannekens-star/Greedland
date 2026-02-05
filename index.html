@@ -1,0 +1,2245 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>Flappy Explorer — Hard Mode + Bullet‑Time Slo‑Mo + Charges + Hunter</title>
+<style>
+:root{color-scheme:dark}
+html,body{
+  margin:0;padding:0;background:#061b2a;height:100%;
+  overflow:hidden;touch-action:manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Canvas-maat uitsluitend via JS; zo blijft iOS stabiel */
+canvas{
+  background:transparent;
+  display:block;
+  cursor:crosshair;
+  touch-action:none;
+  -webkit-user-select:none;
+  user-select:none;
+  z-index:0; /* expliciet onder overlay */
+  transform: translateZ(0); /* iOS compositing stabilizer */
+}
+#wrap{position:fixed;inset:0;display:grid;place-items:center}
+
+.hud{
+  position:fixed;
+  top:calc(env(safe-area-inset-top, 0px) + 12px);
+  left:calc(env(safe-area-inset-left, 0px) + 12px);
+  right:calc(env(safe-area-inset-right, 0px) + 12px);
+  display:flex;gap:8px;justify-content:space-between;align-items:center;
+  color:#e7f1fb;text-shadow:0 2px 6px rgba(0,0,0,.6);
+  user-select:none;pointer-events:none;font-weight:700;flex-wrap:wrap
+}
+.badge{background:rgba(0,0,0,.35);padding:6px 10px;border-radius:10px;backdrop-filter:blur(6px);font-variant-numeric:tabular-nums}
+.center{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none; z-index:20;} /* overlay bovenaan */
+.panel{pointer-events:auto;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.12);color:#e7f1fb;padding:18px 20px;border-radius:14px;max-width:520px;text-align:center;backdrop-filter:blur(8px);box-shadow:0 10px 40px rgba(0,0,0,.55)}
+.panel h1{margin:0 0 8px;font-size:26px;letter-spacing:.2px}
+.panel p{margin:6px 0;opacity:.95;line-height:1.4}
+.kbd{display:inline-grid;place-items:center;min-width:28px;height:28px;padding:0 8px;border:1px solid rgba(255,255,255,.3);border-bottom-width:3px;border-radius:6px;font-weight:800;background:rgba(255,255,255,.08);margin:0 3px}
+.btn{pointer-events:auto;display:inline-block;margin-top:12px;padding:10px 14px;background:#2aa9ff;color:#042335;font-weight:800;border-radius:10px;text-decoration:none;border-bottom:3px solid #117fd0;box-shadow:0 8px 24px rgba(42,169,255,.35);cursor:pointer}
+.small{font-size:12px;opacity:.85}
+
+/* iOS small-screen workaround: blur uit tijdens GAMEOVER (voorkomt compositing/zoom glitch) */
+.no-blur .panel{
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+  background:rgba(0,0,0,.55);
+}
+
+/* Map (gehele canvas-wrap) tijdelijk boven overlay/panels tonen bij GAMEOVER
+   => pointer-events: auto zodat canvas kliks kan vangen voor de herstart-knop */
+.map-on-top #wrap {
+  z-index: 30 !important;
+  position: fixed !important;
+  pointer-events: auto;
+}
+.map-on-top .center {
+  z-index: 25 !important;
+}
+
+/* Floating Slo‑Mo knop (mobile-friendly) */
+#slowmoBtn{
+  position:fixed;
+  right:calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom:calc(env(safe-area-inset-bottom, 0px) + 14px);
+  z-index:21;
+  pointer-events:auto;
+  background:#2aa9ff;
+  color:#042335;
+  font-weight:900;
+  border:none;
+  border-radius:14px;
+  padding:12px 14px;
+  box-shadow:0 12px 26px rgba(42,169,255,.35);
+  border-bottom:3px solid #117fd0;
+  user-select:none;
+  -webkit-user-select:none;
+  touch-action:manipulation;
+  display:none; /* alleen tonen tijdens PLAY */
+}
+#slowmoBtn:active{ transform: translateY(1px); }
+#slowmoBtn .count{
+  margin-left:8px;
+  background:rgba(0,0,0,.25);
+  border-radius:8px;
+  padding:2px 6px;
+  font-weight:800;
+  color:#e7f1fb;
+  font-size:12px;
+}
+/* zichtbare focus voor keyboard */
+.btn:focus, #slowmoBtn:focus { outline: 2px solid #9dd2ff; outline-offset: 2px; }
+
+/* Optioneel: groene badge als er voortgang is */
+.badge-success{ background:rgba(0,230,118,0.22); border:1px solid rgba(255,255,255,0.16); }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+
+<div class="hud">
+  <div class="badge">Score: <span id="score" aria-live="polite">0</span></div>
+  <div class="badge">Highscore: <span id="best" aria-live="polite">0</span></div>
+
+  <!-- HUD‑badge voor Greedland-voortgang -->
+  <div class="badge" id="conquestHud" style="display:none;">
+    Greedland: <span id="conquestHudPct" aria-live="polite">0%</span>
+  </div>
+</div>
+
+<!-- Floating Slo‑Mo knop -->
+<button id="slowmoBtn" aria-label="Activeer slow motion" aria-pressed="false">⚡ Slo‑Mo <span class="count" id="slowmoCount"></span></button>
+
+<div class="center" id="overlay" style="z-index:20;">
+  <div class="panel" id="menu">
+    <h1>Greedland</h1>
+    <p>Avoid seals and harpoons, conquer Greedland.</p>
+    <p><span class="kbd">tap to start</span>
+    <a class="btn" id="startBtn">Start</a>
+    <p class="small"> Collect oil barrels for slo-mo boost.</p>
+
+    <!-- Disclaimer -->
+    <p class="small" id="disclaimerText" style="opacity:.80;margin-top:10px;">
+      <strong>Disclaimer:</strong> This game is a work of fiction and parody. All characters, names, locations, organizations, and events depicted are entirely fictional. Any resemblance to actual persons, living or deceased, or to real-world events or circumstances is purely coincidental and not intended to represent or depict any real individual or situation.
+    </p>
+  </div>
+  <div class="panel" id="gameover" style="display:none;">
+    <h1>Game Over</h1>
+    <p>Score: <b id="finalScore">0</b> — Beste: <b id="finalBest">0</b></p>
+
+    <p id="conquestLine">
+      Greedland conquered (deze run): <b id="conquestPct">0%</b> — doel: 10 000
+    </p>
+    <p id="victoryLine" class="small" style="display:none;">
+      🎉 you conquered Greedland! Druk op <span class="kbd">Opnieuw</span> om nog eens te spelen.
+    </p>
+
+    <a class="btn" id="restartBtn">Opnieuw</a>
+    <p class="small">Tip: spaar Slo‑Mo‑charges voor lastige stukjes.</p>
+  </div>
+  <div class="panel" id="paused" style="display:none;">
+    <h1>Gepauzeerd</h1>
+    <p>Druk op <span class="kbd">P</span> of klik/tap om verder te gaan.</p>
+  </div>
+</div>
+
+<script>
+/* ================== EMULATIE OVERRIDE + DEBUG OVERLAY ================== */
+const EMU = new URLSearchParams(location.search).has('emu');
+
+function ensureDebugOverlay(){
+  if (!EMU || document.getElementById('dbg')) return;
+  const box = document.createElement('div');
+  box.id = 'dbg';
+  box.style.cssText = `
+    position:fixed; z-index:9999; top:8px; right:8px;
+    background:rgba(0,0,0,.55); color:#e7f1fb; font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,Arial;
+    padding:8px 10px; border-radius:10px; border:1px solid rgba(255,255,255,.2);
+    pointer-events:auto; white-space:pre; min-width:220px;
+  `;
+  box.textContent = 'debug...';
+  document.body.appendChild(box);
+}
+function safe(val, fallback='—'){
+  return (val===undefined || val===null || Number.isNaN(val)) ? fallback : val;
+}
+function updateDebugOverlay(){
+  if (!EMU) return;
+  const box = document.getElementById('dbg');
+  if (!box) return;
+  const vv = window.visualViewport;
+  const vw = vv?.width || innerWidth;
+  const vh = vv?.height || innerHeight;
+
+  let camZoom = (typeof CAMERA!=='undefined' ? CAMERA.zoom : '—');
+  let px = (typeof PLAYER!=='undefined' ? PLAYER.x : '—');
+  let hvx = (typeof HUNTER_CFG!=='undefined' ? HUNTER_CFG.maxSpeedX : '—');
+
+  box.textContent =
+    `EMU: true\n`+
+    `inner: ${innerWidth}×${innerHeight}\n`+
+    `vv: ${Math.round(vw)}×${Math.round(vh)} @ scale=${safe(vv?.scale,1)}\n`+
+    `dpr: ${devicePixelRatio}\n`+
+    `CAMERA.zoom: ${camZoom}\n`+
+    `PLAYER.x: ${px}\n`+
+    `H.maxVx: ${hvx}\n`+
+    `WORLD.w/h: ${WORLD.w()}×${WORLD.h()}\n`+
+    `LAST_CSS: ${LAST_WORLD_CSS_W}×${LAST_WORLD_CSS_H}`;
+}
+addEventListener('DOMContentLoaded', ensureDebugOverlay);
+addEventListener('resize', updateDebugOverlay);
+if (window.visualViewport) visualViewport.addEventListener('resize', updateDebugOverlay);
+setInterval(updateDebugOverlay, 500);
+
+/* ================== iOS/Mobiel viewport helpers ================== */
+let LAST_WORLD_CSS_W = 360, LAST_WORLD_CSS_H = 640; // laatste stabiele CSS-afmetingen
+
+function viewportSize(){
+  const vv = window.visualViewport;
+  const w = Math.floor((vv && vv.width)  ? vv.width  : innerWidth);
+  const h = Math.floor((vv && vv.height) ? vv.height : innerHeight);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || (w*h) < 100) {
+    return { w: LAST_WORLD_CSS_W, h: LAST_WORLD_CSS_H };
+  }
+  return { w, h };
+}
+
+/* ================== DOM/Canvas ================== */
+const $ = (q) => document.querySelector(q);
+const canvas = $('#game');
+const ctx = canvas.getContext('2d',{alpha:true});
+
+/* --- DPR cap + iOS visualViewport.scale correctie (guarded) --- */
+function getCappedDPR(){
+  const vvScale = Math.max(1, window.visualViewport?.scale || 1);
+  const raw = (window.devicePixelRatio || 1) / vvScale;
+  return Math.min(3, Math.max(1, raw));
+}
+let LAST_DPR = 1;
+function applyViewTransform(){
+  ctx.setTransform(LAST_DPR, 0, 0, LAST_DPR, 0, 0);
+  ctx.scale(CAMERA.zoom, CAMERA.zoom);
+}
+
+/* ====== CAMERA ZOOM ====== */
+const CAMERA = { zoom: 1.0 }; // 0.75 op small phones
+function isSmallPhone() {
+  if (EMU) return true;
+  const vv = window.visualViewport;
+  const w = Math.min(vv?.width || innerWidth, vv?.height || innerHeight);
+  return w <= 430;
+}
+function computeCameraZoom(){
+  CAMERA.zoom = isSmallPhone() ? 0.75 : 1.00;
+  updateDebugOverlay();
+}
+let pendingZoomRaf = 0;
+function scheduleComputeZoom(){
+  if (pendingZoomRaf) return;
+  pendingZoomRaf = requestAnimationFrame(() => {
+    pendingZoomRaf = 0;
+    computeCameraZoom();
+  });
+}
+computeCameraZoom();
+
+/* ====== WORLD snapshot ====== */
+let WORLD_W_SNAP = 0, WORLD_H_SNAP = 0;
+const WORLD = {
+  w: () => WORLD_W_SNAP,
+  h: () => WORLD_H_SNAP
+};
+function safeWorldSnapshot(){
+  const vv = viewportSize();
+  const ok = Number.isFinite(vv.w) && Number.isFinite(vv.h) &&
+             vv.w > 0 && vv.h > 0 && (vv.w * vv.h) >= 100;
+
+  const cssW = ok ? vv.w : LAST_WORLD_CSS_W;
+  const cssH = ok ? vv.h : LAST_WORLD_CSS_H;
+
+  LAST_WORLD_CSS_W = cssW;
+  LAST_WORLD_CSS_H = cssH;
+
+  const zoom = Math.max(0.5, (CAMERA && CAMERA.zoom) ? CAMERA.zoom : 1);
+  WORLD_W_SNAP = Math.floor(cssW / zoom);
+  WORLD_H_SNAP = Math.floor(cssH / zoom);
+}
+/* ====== Resize ====== */
+let pendingResizeRaf = 0;
+let lastCssW = 0, lastCssH = 0;
+
+function scheduleResize() {
+  if (pendingResizeRaf) return;
+  pendingResizeRaf = requestAnimationFrame(() => {
+    pendingResizeRaf = 0;
+    resizeCanvasSafe();
+  });
+}
+
+function resizeCanvasSafe(){
+  const { w, h } = viewportSize();
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || (w*h) < 100) return;
+  if (Math.round(w) === Math.round(lastCssW) && Math.round(h) === Math.round(lastCssH)) return;
+  lastCssW = w; lastCssH = h;
+
+  const dpr = getCappedDPR();
+
+  // CSS-grootte voor iOS stabiliteit
+  canvas.style.width  = w + 'px';
+  canvas.style.height = h + 'px';
+  LAST_DPR = dpr;
+
+  // Fysieke pixels
+  const pw = Math.max(1, Math.floor(w * dpr));
+  const ph = Math.max(1, Math.floor(h * dpr));
+
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width  = pw;
+    canvas.height = ph;
+  }
+
+  // Reset transform naar pure DPR; de camera-zoom wordt per frame toegepast
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  updateDebugOverlay?.();
+}
+
+function resizeCanvasNow(){ resizeCanvasSafe(); }
+
+// Init + listeners
+resizeCanvasSafe();
+addEventListener('resize', scheduleResize, { passive:true });
+addEventListener('orientationchange', () => setTimeout(scheduleResize, 250), { passive:true });
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', scheduleResize, { passive:true });
+  visualViewport.addEventListener('resize', scheduleComputeZoom, { passive:true });
+}
+addEventListener('resize', scheduleComputeZoom, { passive:true });
+addEventListener('orientationchange', () => setTimeout(scheduleComputeZoom, 250), { passive:true });
+
+/* ====== Assets ====== */
+const olieImg = new Image();
+olieImg.src = 'olie.png';
+const playerImg = new Image();
+playerImg.src = 'player.png';
+
+let olieReady=false, playerReady=false;
+olieImg.onload = () => { olieReady = true; };
+playerImg.onload = () => { playerReady = true; };
+
+/* ====== UI refs ====== */
+const overlay = $('#overlay');
+const menu = $('#menu');
+const gameoverPanel = $('#gameover');
+const pausedPanel = $('#paused');
+const startBtn = $('#startBtn');
+const restartBtn = $('#restartBtn');
+const scoreEl = $('#score');
+const bestEl = $('#best');
+const finalScoreEl = $('#finalScore');
+const finalBestEl = $('#finalBest');
+const slowmoBadge = $('#slowmoBadge');
+const slowmoTimeEl = $('#slowmoTime');
+const hunterHud = $('#hunterHud');
+const hunterETAEl = $('#hunterETA');
+const conquestHud = document.querySelector('#conquestHud');
+const conquestHudPct = document.querySelector('#conquestHudPct');
+const conquestPctEl = document.querySelector('#conquestPct');
+const victoryLine = document.querySelector('#victoryLine');
+const slowmoBtn = document.getElementById('slowmoBtn');
+const slowmoCount = document.getElementById('slowmoCount');
+
+/* ================== Audio ================== */
+const AudioCtx = window.AudioContext||window.webkitAudioContext;
+let audioCtx;
+function ensureAudioUnlocked(){
+  try{
+    if(!audioCtx) audioCtx = new AudioCtx();
+    if(audioCtx && audioCtx.state === 'suspended'){
+      audioCtx.resume().catch(()=>{});
+    }
+  }catch{}
+}
+['touchstart','mousedown','keydown'].forEach(type=>{
+  window.addEventListener(type, ensureAudioUnlocked, { once:true, passive:false });
+});
+
+/* ====== SFX ====== */
+function ping(f=880,d=.06,t='sine',g=.06){
+  try{
+    ensureAudioUnlocked();
+    const o=audioCtx.createOscillator(); const v=audioCtx.createGain();
+    o.types=t; o.type=t; o.frequency.value=f; v.gain.value=g;
+    o.connect(v).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+d);
+  }catch{}
+}
+const sfx = {
+  flap(){ping(740,.055,'square',.05)},
+  score(){ping(1020,.07,'triangle',.07)},
+  hit(){ping(160,.16,'sawtooth',.07); ping(120,.18,'square',.05)},
+  start(){ping(520,.05,'triangle',.05); ping(680,.05,'triangle',.05)},
+  pause(){ping(340,.08,'sine',.05)},
+  resume(){ping(680,.08,'sine',.05)},
+  power(){ping(420,.07,'triangle',.08); ping(840,.09,'sine',.07)},
+  hunter(){ping(480,.12,'sine',.06); ping(560,.06,'sawtooth',.06)},
+  milestone(){ ping(540,.06,'sawtooth',.06); ping(920,.08,'triangle',.06); }
+};
+
+/* ================== State & wereld ================== */
+const STATE = {MENU:0,PLAY:1,GAMEOVER:2,PAUSE:3};
+let state = STATE.MENU;
+
+let score = 0;
+let best = +(localStorage.getItem('flappy_explorer_best')||0);
+bestEl.textContent = best;
+
+const G=1900, FLAP_V=-500, BASE_SPEED=260, SPEED_PER_SCORE=8;
+const PLAYER = {x:120,y:0,r:27,vy:0,rot:0};
+
+/* EMU multipliers */
+const EMU_MULT = EMU ? 0.85 : 1.00;
+const HUNTER_EMU_MULT = EMU ? 0.85 : 1.00;
+
+/* ====== Spawn/Gameplay config ====== */
+const SPAWN = {
+  baseMax: 1.30,
+  baseMin: 0.35,
+  slope:   0.015,
+  extraStart: 12,
+  extraSlope:  0.013,
+  extraMax:    0.45,
+  maxSimNear: 5,
+  nearSpanX:  560,
+  nearBackX:  140,
+  minGapY:    68,
+  clusterXMin: 90,
+  clusterXMax: 130,
+  breatherEveryMin: 10,
+  breatherEveryMax: 16,
+  breatherLen: 0.7
+};
+
+const SLOWMO = { scale:.30, duration:5 };
+let timeScale=1;
+let slowmoLeft=0;
+let slowmoCharges=0;
+let slowmoCooldown=0;
+const SLOWMO_MAX_CHARGES=2;
+const SLOWMO_COOLDOWN=.6;
+
+let elapsed=0;
+let spawnTimer=0;
+let speed=BASE_SPEED;
+let puSpawnTimer=0;
+let bergTimer=0;
+let breatherTimer = 0;
+let breatherLeft = 0;
+
+const seals=[]; const hunters=[]; const powerups=[]; const particles=[]; const snow=[]; const confetti=[];
+/* Laatste bekende kaart-bounds (wordt gezet door drawGreedlandMap) */
+const MAP_BOUNDS = { left: 0, right: 0, top: 0, bottom: 0 };
+
+/* ====== Util & paletten ====== */
+const rand=(a,b)=>Math.random()*(b-a)+a;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+/* Palet */
+const DAY = {skyTop:'#87c8ff',skyMid:'#a9ddff',skyBot:'#d9f2ff',cliffNear:'#f2f8fd',cliffFar:'#e8f4ff',iceMain:'#fff',iceShade:'#e7f3fb',iceBlue:'#cfe8fb',crackDark:'#7fb1cc',crackMid:'#b8d9ea',snow:'rgba(255,255,255,.9)'};
+const NIGHT = {skyTop:'#061b2a',skyMid:'#0b2f47',skyBot:'#0a3448',cliffNear:'#dcebf5',cliffFar:'#dcebf5',iceMain:'#e9f6ff',iceShade:'#cfe6f4',iceBlue:'#b4daf0',crackDark:'#5a86a3',crackMid:'#8fbed7',snow:'rgba(255,255,255,.8)'};
+
+/* === UI-style (OPAQUE panel fill om bleed te voorkomen) === */
+const UI_STYLE = {
+  panelFill: '#0b2f47',
+  panelStroke: 'rgba(230,244,255,0.85)',
+  corner: 10,
+  lineWidthForZoom: () => Math.max(1, 2 / CAMERA.zoom)
+};
+
+function hexToRgb(h) {
+  h = (h || '').trim().replace('#', '');
+  if (h.length === 3) h = h.split('').map(ch => ch + ch).join('');
+  if (h.length !== 6) return { r: 0, g: 0, b: 0 };
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return { r: Number.isFinite(r) ? r : 0, g: Number.isFinite(g) ? g : 0, b: Number.isFinite(b) ? b : 0 };
+}
+function mixHex(a,b,t){
+  const A=hexToRgb(a), B=hexToRgb(b);
+  const clamp01 = v => Math.max(0, Math.min(1, v));
+  t = Number.isFinite(t) ? clamp01(t) : 0;
+  const toHex = n => Math.round(n).toString(16).padStart(2,'0');
+  return `#${toHex(lerp(A.r,B.r,t))}${toHex(lerp(A.g,B.g,t))}${toHex(lerp(A.b,B.b,t))}`;
+}
+function targetBlendFromScore(score){
+  const STEP = 100;
+  const STEPS = [0, 0.33, 0.66, 1.0, 0.66, 0.33];
+  const seg = Math.floor(score / STEP);
+  const idx0 = seg % STEPS.length;
+  const idx1 = (idx0 + 1) % STEPS.length;
+  const t = Math.min(1, Math.max(0, (score % STEP) / STEP));
+  const a = STEPS[idx0], b = STEPS[idx1];
+  return a + (b - a) * t;
+}
+let themeBlend=0;
+
+function iceSurfaceYAtX(x,t=elapsed){
+  const h=WORLD.h();
+  return h*.68+Math.sin((x*.02)+t*.7)*3+Math.sin((x*.005)-t*.25)*2;
+}
+
+/* ====== Zon en achtergrond ====== */
+function drawSun(blend, t){
+  const w = WORLD.w(), h = WORLD.h();
+  const horizonY = h * 0.68;
+  const sunX = w * 0.82;
+  const sunTopY = h * 0.08;
+  const sunBotY = horizonY + 24;
+  const sunY = sunTopY + (sunBotY - sunTopY) * blend;
+  const coreR = Math.max(20, Math.min(44, 44 - 24 * blend));
+  const glowAlpha = 0.75 * (1 - blend);
+  const coreAlpha = 0.95 * (1 - Math.min(1, blend * 1.15));
+  const wob = Math.sin(t * 1.6) * 0.6;
+
+  if (glowAlpha > 0.02) {
+    const glowR = coreR * (3.2 + Math.sin(t * 2.8) * 0.12);
+    const g = ctx.createRadialGradient(sunX, sunY, 2, sunX, sunY, glowR);
+    g.addColorStop(0, `rgba(255, 210, 120, ${0.65 * glowAlpha})`);
+    g.addColorStop(1, `rgba(255, 210, 120, 0)`);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(sunX, sunY, glowR, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  if (blend < 0.85) {
+    ctx.save();
+    ctx.globalAlpha = 0.18 * (1 - blend);
+    ctx.strokeStyle = 'rgba(255, 230, 160, 0.9)';
+    ctx.lineWidth = Math.max(1, 2 / CAMERA.zoom);
+    const rays = 6;
+    const base = t * 0.8;
+    for (let i = 0; i < rays; i++) {
+      const a = base + (i / rays) * Math.PI * 2;
+      const r0 = coreR * 1.2;
+      const r1 = coreR * (1.8 + Math.sin(t * 2 + i) * 0.1);
+      const x0 = sunX + Math.cos(a) * r0, y0 = sunY + Math.sin(a) * r0;
+      const x1 = sunX + Math.cos(a) * r1, y1 = sunY + Math.sin(a) * r1;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (coreAlpha > 0.05) {
+    const coreGrad = ctx.createRadialGradient(sunX, sunY, 2, sunX, sunY, coreR + wob);
+    coreGrad.addColorStop(0, `rgba(255, 240, 190, ${coreAlpha})`);
+    coreGrad.addColorStop(1, `rgba(255, 200, 120, ${Math.max(0, coreAlpha - 0.2)})`);
+    ctx.save();
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath(); ctx.arc(sunX, sunY, coreR, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawBackground(t){
+  const w=WORLD.w(), h=WORLD.h();
+  const P={
+    skyTop:mixHex(DAY.skyTop,NIGHT.skyTop,themeBlend),
+    skyMid:mixHex(DAY.skyMid,NIGHT.skyMid,themeBlend),
+    skyBot:mixHex(DAY.skyBot,NIGHT.skyBot,themeBlend),
+    cliffNear:mixHex(DAY.cliffNear,NIGHT.cliffNear,themeBlend),
+    cliffFar:mixHex(DAY.cliffFar,NIGHT.cliffFar,themeBlend),
+    iceMain:mixHex(DAY.iceMain,NIGHT.iceMain,themeBlend),
+    iceShade:mixHex(DAY.iceShade,NIGHT.iceShade,themeBlend),
+    iceBlue:mixHex(DAY.iceBlue,NIGHT.iceBlue,themeBlend),
+    crackDark:mixHex(DAY.crackDark,NIGHT.crackDark,themeBlend),
+    crackMid:mixHex(DAY.crackMid,NIGHT.crackMid,themeBlend)
+  };
+  const sky=ctx.createLinearGradient(0,0,0,h);
+  sky.addColorStop(0,P.skyTop); sky.addColorStop(.5,P.skyMid); sky.addColorStop(1,P.skyBot);
+  ctx.fillStyle=sky; ctx.fillRect(0,0,w,h);
+  drawSun(themeBlend, t);
+
+  const aur=lerp(.05,.45,themeBlend);
+  ctx.save(); ctx.globalCompositeOperation='screen'; ctx.globalAlpha=aur;
+  const glow='rgba(170,225,255,.12)';
+  for(let i=0;i<3;i++){
+    const yy=h*.18+i*26;
+    ctx.beginPath();
+    for(let x=0;x<=w;x+=8){
+      const off=Math.sin((x*.01)+(t*.5)+i*1.7)*14 + Math.sin((x*.035)-(t*.3)+i*.8)*6;
+      if(x===0) ctx.moveTo(0,yy+off); else ctx.lineTo(x,yy+off);
+    }
+    ctx.strokeStyle=glow; ctx.lineWidth=Math.max(1, (28-i*6) / CAMERA.zoom); ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.save(); ctx.globalAlpha=lerp(.5,.6,themeBlend); ctx.fillStyle=P.cliffFar;
+  ctx.beginPath(); const byF=h*.52; ctx.moveTo(0,h);
+  for(let x=0;x<=w;x+=16) ctx.lineTo(x, byF+Math.sin((x*.006)+t*.1)*8+Math.sin((x*.018)-t*.05)*5);
+  ctx.lineTo(w,h); ctx.closePath(); ctx.fill(); ctx.restore();
+
+  ctx.save(); ctx.globalAlpha=lerp(.7,.9,themeBlend); ctx.fillStyle=P.cliffNear;
+  ctx.beginPath(); const byN=h*.58; ctx.moveTo(0,h);
+  for(let x=0;x<=w;x+=12) ctx.lineTo(x, byN+Math.sin((x*.01)+t*.25)*10+Math.sin((x*.03)-t*.08)*6);
+  ctx.lineTo(w,h); ctx.closePath(); ctx.fill(); ctx.restore();
+
+  ctx.save(); ctx.beginPath(); ctx.moveTo(0,h);
+  for(let x=0;x<=w;x+=10) ctx.lineTo(x, h*.68+Math.sin((x*.02)+t*.7)*3+Math.sin((x*.005)-t*.25)*2);
+  ctx.lineTo(w,h); ctx.closePath();
+  const g=ctx.createLinearGradient(0,h*.68-60,0,h);
+  g.addColorStop(0,P.iceMain); g.addColorStop(.45,P.iceShade); g.addColorStop(1,P.iceBlue);
+  ctx.fillStyle=g; ctx.fill(); ctx.restore();
+
+  ctx.save(); ctx.lineWidth=Math.max(1, 2 / CAMERA.zoom);
+  const spacing=140, dr=(elapsed*speed*.4)%spacing;
+  for(let gx=-spacing;gx<w+spacing;gx+=spacing){
+    const x0=gx-dr+(Math.sin((gx*.02)+t)*8);
+    const top=h*.68-6+Math.sin((gx*.008)+t*.4)*4;
+    const depth=26+(Math.sin((gx*.05)+t*.7)*10);
+    ctx.strokeStyle=P.crackDark; ctx.globalAlpha=lerp(.25,.35,themeBlend);
+    ctx.beginPath(); ctx.moveTo(x0,top); ctx.lineTo(x0-10,top+depth);
+    ctx.moveTo(x0,top); ctx.lineTo(x0+14,top+depth*.9); ctx.stroke();
+    ctx.strokeStyle=P.crackMid; ctx.globalAlpha=lerp(.18,.25,themeBlend);
+    ctx.beginPath(); ctx.moveTo(x0-2,top+1); ctx.lineTo(x0-12,top+depth+2);
+    ctx.moveTo(x0+1,top+1); ctx.lineTo(x0+16,top+depth*.9+1); ctx.stroke();
+    ctx.globalAlpha=lerp(.12,.18,themeBlend);
+    for(let i=1;i<=3;i++){
+      const yy=top+(depth*(i/3));
+      ctx.beginPath(); ctx.moveTo(x0-14,yy+Math.sin(i+gx*.03)*2);
+      ctx.lineTo(x0+16,yy+Math.cos(i+gx*.02)*2); ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  drawSnow();
+
+  const hz=ctx.createLinearGradient(0,h*.68-30,0,h*.68+30);
+  const A=lerp(.10,.06,themeBlend), B=lerp(.03,.02,themeBlend);
+  hz.addColorStop(0,'rgba(255,255,255,'+A+')');
+  hz.addColorStop(.5,'rgba(255,255,255,'+B+')');
+  hz.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=hz; ctx.fillRect(0,h*.68-40,w,100);
+}
+
+/* ====== Particles + Sneeuw ====== */
+function spawnParticle(x,y,col='rgba(255,255,255,.7)'){
+  particles.push({x,y,r:rand(1,3),vx:rand(-40,-10),vy:rand(-20,20),life:rand(.4,.9),col});
+}
+function updateParticles(dt){
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i]; p.life-=dt;
+    if(p.life<=0){particles.splice(i,1); continue;}
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+  }
+}
+function drawParticles(){
+  for(const p of particles){
+    ctx.globalAlpha=Math.max(0,Math.min(1,p.life));
+    ctx.fillStyle=p.col; ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+function initSnow(){
+  snow.length=0;
+  const w=WORLD.w(), h=WORLD.h(), n=Math.floor((w*h)/38000)+30;
+  for(let i=0;i<n;i++) snow.push({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2+.7,vx:(Math.random()*12-6),vy:18+Math.random()*24,life:Math.random()*3+2});
+}
+function updateSnow(dt,ws){
+  const w=WORLD.w(), h=WORLD.h();
+  for(let i=0;i<snow.length;i++){
+    const s=snow[i]; const wind=20+Math.min(60,ws*.08);
+    s.x+=(s.vx+wind*.2)*dt; s.y+=s.vy*dt; s.x+=Math.sin((s.y+elapsed*40)*.02)*.6;
+    if(s.y>h+10||s.x>w+10){ s.x=-10+Math.random()*20; s.y=-10; s.vx=(Math.random()*12-6); s.vy=18+Math.random()*24; s.r=Math.random()*2+.7; }
+  }
+}
+function drawSnow(){ updateSnow(1/60,speed);
+  ctx.save(); ctx.fillStyle=themeBlend<.5?DAY.snow:NIGHT.snow;
+  for(const s of snow){ ctx.globalAlpha=.5+(s.r/3)*.5; ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill(); }
+  ctx.restore();
+}
+
+/* ====== Speler ====== */
+function drawPlayer(p){
+  const { x, y, r, rot } = p;
+  if (!playerReady) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  const scale = r * 4.0;
+  ctx.drawImage(playerImg, -scale / 2, -scale / 2, scale, scale);
+  ctx.restore();
+}
+
+/* ====== Zeehonden ====== */
+function drawSeal(s){
+  const x = s.x, y = s.y, r = s.r;
+  const Z = (typeof CAMERA !== 'undefined' && CAMERA.zoom) ? CAMERA.zoom : 1;
+  const lwHair  = Math.max(1, 1.2 / Z);
+  const lwEye   = Math.max(1, 1.4 / Z);
+  const lwNose  = Math.max(1, 1.6 / Z);
+
+  const base    = '#b7c2c9';
+  const shade   = '#9aa6ad';
+  const deep    = '#7b8991';
+  const light   = '#e6edf2';
+  const noseCol = '#2b2f33';
+  const eyeCol  = '#1f2937';
+  const whisker = 'rgba(40,50,60,0.9)';
+
+  const RW = r * 1.7;
+  const RH = r * 0.8;
+  const HW = r * 0.85;
+  const HH = r * 0.70;
+
+  const sway = Math.sin(s.phase * 2.0) * 0.06;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(-1, 1);
+  ctx.rotate(sway * 0.25);
+
+  const gradBody = ctx.createRadialGradient(0, -RH*0.4, RH*0.2, 0, 0, RH*1.6);
+  gradBody.addColorStop(0, base);
+  gradBody.addColorStop(0.65, base);
+  gradBody.addColorStop(1, shade);
+
+  ctx.fillStyle = gradBody;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, RW, RH, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(-RW * 0.95, RH * 0.10);
+  ctx.rotate(-0.15);
+  ctx.fillStyle = shade;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r*0.45, r*0.18, -0.15, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.ellipse(0, -RH*0.45, RW*0.85, RH*0.40, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = shade;
+  ctx.beginPath();
+  ctx.ellipse(RW*0.35, RH*0.35, r*0.42, r*0.18, 0.45, 0, Math.PI*2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(RW*0.10, RH*0.42, r*0.38, r*0.16, 0.65, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = shade;
+  ctx.globalAlpha = 0.95;
+  ctx.beginPath();
+  ctx.ellipse(-RW*0.92, RH*0.12, r*0.36, r*0.12, -0.25, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath();
+  ctx.ellipse(-RW*0.75, RH*0.26, r*0.34, r*0.11, -0.15, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(RW*0.65, -RH*0.15);
+  ctx.rotate(sway * 0.6);
+
+  const gradHead = ctx.createRadialGradient(0, -HH*0.4, HH*0.2, 0, 0, HH*1.4);
+  gradHead.addColorStop(0, base);
+  gradHead.addColorStop(0.7, base);
+  gradHead.addColorStop(1, shade);
+
+  ctx.fillStyle = gradHead;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, HW, HH, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(HW*1.05, 0);
+  ctx.fillStyle = noseCol;
+  ctx.beginPath(); ctx.ellipse(-HW*0.08, -HH*0.04, r*0.06, r*0.03, 0.2, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse( HW*0.02, -HH*0.02, r*0.06, r*0.03, -0.2, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 0.4;
+  ctx.strokeStyle = noseCol; ctx.lineWidth = lwNose;
+  ctx.beginPath();
+  ctx.moveTo(-HW*0.05, HH*0.10);
+  ctx.quadraticCurveTo(0, HH*0.16, HW*0.06, HH*0.10);
+  ctx.stroke();
+  ctx.restore();
+
+  const eyeR = r * 0.12;
+  ctx.save();
+  ctx.fillStyle = '#1f2937';
+  ctx.beginPath();
+  ctx.ellipse(HW*0.35, -HH*0.25, eyeR, eyeR*0.96, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath(); ctx.arc(HW*0.30, -HH*0.30, eyeR*0.30, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = lwEye;
+  ctx.beginPath();
+  ctx.arc(HW*0.35, -HH*0.25, eyeR*1.05, Math.PI*1.05, Math.PI*1.90);
+  ctx.stroke();
+
+  ctx.fillStyle = '#1f2937';
+  ctx.beginPath();
+  ctx.ellipse(HW*0.12, -HH*0.20, eyeR*0.82, eyeR*0.78, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.globalAlpha = 0.8;
+  ctx.beginPath(); ctx.arc(HW*0.09, -HH*0.24, eyeR*0.22, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = deep;
+  ctx.beginPath();
+  ctx.ellipse(-HW*0.15, -HH*0.10, r*0.08, r*0.04, -0.2, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = whisker;
+  ctx.lineWidth = lwHair;
+  ctx.lineCap = 'round';
+  function whiskerSet(cx, cy, flip=1){
+    const L = r * 0.60;
+    for(let i=-1; i<=1; i++){
+      const a = (-0.15 + i*0.14) * flip + sway*0.3*flip;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + i*r*0.08);
+      ctx.quadraticCurveTo(
+        cx + Math.cos(a)*L*0.55, cy + Math.sin(a)*L*0.45,
+        cx + Math.cos(a)*L,      cy + Math.sin(a)*L
+      );
+      ctx.stroke();
+    }
+  }
+  const whiskerCX = HW*0.78, whiskerCY = HH*0.00;
+  whiskerSet(whiskerCX, whiskerCY, +1);
+  whiskerSet(whiskerCX - HW*0.40, whiskerCY + HH*0.02, -1);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = 0.22;
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.ellipse(HW*0.15, -HH*0.45, HW*0.55, HH*0.32, -0.1, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+
+  ctx.save();
+  const under = ctx.createLinearGradient(0, RH*0.3, 0, RH*0.9);
+  under.addColorStop(0, 'rgba(0,0,0,0)');
+  under.addColorStop(1, 'rgba(0,0,0,0.22)');
+  ctx.fillStyle = under;
+  ctx.beginPath();
+  ctx.ellipse(0, RH*0.45, RW*0.92, RH*0.55, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/* ====== Seals / Powerups / Hunters ====== */
+function spawnSeal(y=null,xOff=0){
+  const H=WORLD.h(), r=rand(16,28), ym=40, y0=(y!==null?y:rand(ym,H-ym));
+  seals.push({x:WORLD.w()+r+10+xOff,y:y0,y0,r,scored:false,phase:rand(0,Math.PI*2),amp:rand(6,18),freq:rand(.8,1.6)});
+}
+function updateSeals(dtW){
+  for (let i = seals.length - 1; i >= 0; i--) {
+    const s = seals[i];
+    s.x -= speed * dtW; s.phase += dtW * s.freq;
+    s.y = s.y0 + Math.sin(s.phase * Math.PI * 2) * s.amp;
+    if (!s.scored && s.x + s.r < PLAYER.x - PLAYER.r) { s.scored = true; incScore(1); }
+    if (s.x < -100) seals.splice(i, 1);
+  }
+
+  spawnTimer -= dtW;
+  breatherTimer -= dtW;
+  if (breatherLeft > 0) breatherLeft -= dtW;
+
+  if (breatherTimer <= 0) {
+    breatherTimer = rand(SPAWN.breatherEveryMin, SPAWN.breatherEveryMax);
+    breatherLeft = SPAWN.breatherLen;
+  }
+
+  if (breatherLeft > 0 || spawnTimer > 0) return;
+
+  /* >>> AANPASSING: scherm-bewuste ramp + caps <<< */
+  const caps = currentCaps();
+  const sEff = effScore();
+
+  const base = clamp(SPAWN.baseMax - (sEff * SPAWN.slope), SPAWN.baseMin, SPAWN.baseMax);
+  spawnTimer = base * rand(0.85, 1.10);
+
+  const nearLeft  = PLAYER.x - SPAWN.nearBackX;
+  const nearRight = PLAYER.x + SPAWN.nearSpanX;
+  const nearCount = seals.reduce((n, s) => n + (s.x > nearLeft && s.x < nearRight ? 1 : 0), 0);
+
+  // Cap op 'near' dichtheid
+  const nearCap = Math.min(SPAWN.maxSimNear, caps.maxSimNear);
+  if (nearCount >= nearCap) return;
+
+  function canPlace(y0){
+    for (let i = 0; i < seals.length; i++) {
+      const s = seals[i];
+      if (s.x > nearLeft && s.x < nearRight) {
+        if (Math.abs(y0 - s.y) < SPAWN.minGapY) return false;
+      }
+    }
+    return true;
+  }
+
+  const H = WORLD.h(), ym = 40;
+  let y0 = rand(ym, H - ym);
+  let tries = 8;
+  while (tries-- > 0 && !canPlace(y0)) y0 = rand(ym, H - ym);
+
+  if (!canPlace(y0)) {
+    let closest = null, bestD = 1e9;
+    for (const s of seals) {
+      if (s.x > nearLeft && s.x < nearRight) {
+        const d = Math.abs(y0 - s.y);
+        if (d < bestD) { bestD = d; closest = s; }
+      }
+    }
+    if (closest) {
+      y0 = clamp(
+        closest.y + (closest.y < H/2 ? +SPAWN.minGapY : -SPAWN.minGapY),
+        ym, H - ym
+      );
+    }
+  }
+
+  spawnSeal(y0);
+
+  // Extra clusterkans gebaseerd op effScore (tempert op kleine schermen)
+  let extraP = 0;
+  if (sEff > SPAWN.extraStart) {
+    extraP = Math.min(SPAWN.extraMax, (sEff - SPAWN.extraStart) * SPAWN.extraSlope);
+  }
+
+  if (Math.random() < extraP) {
+    const maxExtra = (sEff > 120) ? 2 : 1;
+    let extras = Math.min(maxExtra, Math.max(0, nearCap - (nearCount + 1)));
+
+    for (let i = 0; i < extras; i++) {
+      const xo = rand(SPAWN.clusterXMin, SPAWN.clusterXMax) * (i + 1);
+      let y = clamp(y0 + rand(-SPAWN.minGapY, SPAWN.minGapY), ym, H - ym);
+
+      let tries2 = 6;
+      while (tries2-- > 0 && !canPlace(y)) y = rand(ym, H - ym);
+
+      spawnSeal(y, xo);
+    }
+  }
+}
+function drawSeals(){ for(const s of seals) drawSeal(s); }
+
+function drawPowerup(p) {
+  const {x, y, r} = p;
+  if (!olieReady) return;
+  ctx.save();
+  ctx.translate(x, y);
+  const size = r * 4;
+  ctx.drawImage(olieImg, -size/2, -size/2, size, size);
+  ctx.restore();
+}
+function spawnPowerup(){
+  const r=14, y=rand(50,WORLD.h()-50);
+  powerups.push({x:WORLD.w()+20,y,r,t:0});
+}
+function updatePowerups(dtW,raw){
+  puSpawnTimer-=raw; if(puSpawnTimer<=0){ spawnPowerup(); puSpawnTimer=rand(10,16); }
+  for(let i=powerups.length-1;i>=0;i--){
+    const p=powerups[i]; p.x-=speed*dtW; p.t+=raw;
+    if(p.x<-40){ powerups.splice(i,1); continue; }
+    if(circleCircle(PLAYER.x,PLAYER.y,PLAYER.r*.9,p.x,p.y,p.r)){
+      powerups.splice(i,1);
+      if(slowmoCharges<SLOWMO_MAX_CHARGES) slowmoCharges++;
+      sfx.power();
+    }
+  }
+}
+function drawPowerups(){ for(const p of powerups) drawPowerup(p); }
+
+/* ====== Hunter ====== */
+const HUNTER_CFG = {
+  r:18, accel:900,
+  maxSpeedX:260,
+  maxSpeedY:320,
+  leadTime:.20,
+  spawnMin:7, spawnMax:12,
+  maxSpawnRateBoost:.7,
+  warnTime:1.15
+};
+let hunterTimer=0;
+let hunterETA=0;
+let nextHunterMilestone=10;
+const hunterMilestones=[10,25,50,80];
+HUNTER_CFG.maxSpeedX = Math.round(HUNTER_CFG.maxSpeedX * HUNTER_EMU_MULT);
+
+function spawnHunter(){
+  const r=HUNTER_CFG.r, y=rand(40,WORLD.h()-40), x=WORLD.w()+r+160;
+  hunters.push({x,y,r,vx:-120,vy:0,scored:false,warn:HUNTER_CFG.warnTime});
+  sfx.hunter();
+}
+function updateHunters(dtW,raw){
+  hunterTimer-=raw;
+  hunterETA=Math.max(0,hunterTimer).toFixed(1);
+
+  // >>> AANPASSING: rate & kans op basis van effScore + cap
+  const rate=1+Math.min(HUNTER_CFG.maxSpawnRateBoost,effScore()*0.025);
+
+  if(hunterTimer<=0){
+    const caps = currentCaps();
+    const chanceBase = lerp(.35,.85,Math.min(1,effScore()/80));
+    const chance = Math.min(chanceBase, caps.hunterSpawnChance);
+    if(Math.random()<chance) spawnHunter();
+    hunterTimer=rand(HUNTER_CFG.spawnMin,HUNTER_CFG.spawnMax)/rate;
+  }
+  if(nextHunterMilestone && score>=nextHunterMilestone){
+    spawnHunter();
+    const idx=hunterMilestones.indexOf(nextHunterMilestone);
+    nextHunterMilestone=hunterMilestones[idx+1]||0;
+  }
+
+  const caps = currentCaps();
+  const maxVx = Math.min(caps.hunterMaxVx, HUNTER_CFG.maxSpeedX);
+  const maxVy = HUNTER_CFG.maxSpeedY;
+
+  for(let i=hunters.length-1;i>=0;i--){
+    const h=hunters[i];
+    h.warn-=raw;
+    const tx=PLAYER.x, ty=PLAYER.y+PLAYER.vy*HUNTER_CFG.leadTime;
+    const dx=tx-h.x, dy=ty-h.y, d=Math.hypot(dx,dy)||1;
+    const desVx=clamp((dx/d)*maxVx,-maxVx,maxVx);
+    const desVy=clamp((dy/d)*maxVy,-maxVy,maxVy);
+    const ax=clamp(desVx-h.vx,-HUNTER_CFG.accel,HUNTER_CFG.accel);
+    const ay=clamp(desVy-h.vy,-HUNTER_CFG.accel,HUNTER_CFG.accel);
+    h.vx+=ax*dtW; h.vy+=ay*dtW;
+    h.x+=(-speed+h.vx)*dtW; h.y+=h.vy*dtW;
+
+    if (Math.random() < 0.30) {
+      const ang = Math.atan2(h.vy, h.vx);
+      const backX = h.x - Math.cos(ang) * (h.r * 0.6);
+      const backY = h.y - Math.sin(ang) * (h.r * 0.6);
+      spawnParticle(backX, backY, 'rgba(230,244,255,0.55)');
+    }
+
+    if(!h.scored && h.x+h.r<PLAYER.x-PLAYER.r){ h.scored=true; incScore(2); }
+    if(h.x<-120||h.y<-80||h.y>WORLD.h()+80) hunters.splice(i,1);
+  }
+}
+function drawHunters(){ for(const h of hunters) drawHunter(h); }
+function drawHunter(h){
+  const x = h.x, y = h.y, r = h.r;
+  ctx.save();
+  ctx.translate(x, y);
+
+  const dx = (h.vx !== undefined ? h.vx : (PLAYER.x - x));
+  const dy = (h.vy !== undefined ? h.vy : (PLAYER.y - y));
+  const ang = Math.atan2(dy, dx);
+  ctx.rotate(ang);
+
+  const shaftLen = r * 4.4;
+  const shaftRad = Math.max(2, r * 0.28);
+  const baseX    = shaftLen * 0.32;
+  const tipLen   = r * 2.35;
+  const tipHalfH = shaftRad * 1.35;
+
+  const woodTop = '#b67a3d';
+  const woodMid = '#945f2e';
+  const woodBot = '#6e431d';
+  const woodHi  = 'rgba(255, 220, 170, 0.28)';
+  const woodLo  = 'rgba(40, 22, 10, 0.22)';
+
+  function woodGradient(hh){
+    const g = ctx.createLinearGradient(0, -hh, 0, hh);
+    g.addColorStop(0,   woodTop);
+    g.addColorStop(0.5, woodMid);
+    g.addColorStop(1,   woodBot);
+    return g;
+  }
+
+  ctx.save();
+  ctx.fillStyle = woodGradient(shaftRad);
+  const shaftX0 = -shaftLen * 0.48;
+  const shaftW  = baseX - shaftX0;
+  ctx.fillRect(shaftX0, -shaftRad, shaftW, shaftRad * 2);
+  ctx.globalAlpha = 0.26;
+  ctx.strokeStyle = woodHi;
+  ctx.lineWidth = 1;
+  for (let i = -1; i <= 1; i++){
+    ctx.beginPath();
+    ctx.moveTo(shaftX0 + shaftW * 0.05, i * shaftRad * 0.42);
+    ctx.bezierCurveTo(shaftX0 + shaftW * 0.35, i * shaftRad * 0.65,
+                      shaftX0 + shaftW * 0.65, i * shaftRad * 0.25,
+                      shaftX0 + shaftW * 0.92, i * shaftRad * 0.35);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 0.22;
+  ctx.strokeStyle = woodLo;
+  ctx.beginPath();
+  ctx.moveTo(shaftX0 + shaftW * 0.04, shaftRad * 0.62);
+  ctx.lineTo(shaftX0 + shaftW * 0.94, shaftRad * 0.40);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  ctx.save();
+
+  const metalGrad = ctx.createLinearGradient(baseX, -tipHalfH, baseX + tipLen, tipHalfH);
+  metalGrad.addColorStop(0.00, '#9aa7b2');
+  metalGrad.addColorStop(0.35, '#d7e0e6');
+  metalGrad.addColorStop(0.70, '#b1bcc5');
+  metalGrad.addColorStop(1.00, '#8a96a0');
+  ctx.fillStyle = metalGrad;
+  ctx.strokeStyle = 'rgba(20,30,40,0.45)';
+  ctx.lineWidth = 1.4;
+
+  ctx.beginPath();
+  ctx.moveTo(baseX, -tipHalfH);
+  ctx.lineTo(baseX + tipLen, 0);
+  ctx.lineTo(baseX,  tipHalfH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(baseX + tipLen * 0.12, 0);
+  ctx.lineTo(baseX + tipLen * 0.82, 0);
+  ctx.stroke();
+
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// === SCHERM-AFHANKELIJKE SNELHEIDSSCHAAL ===
+function currentSpeedScaling(){
+  const REF_W = 900;             // referentie-wereldbreedte waarop je hebt getuned
+  const w = WORLD.w();           // actuele wereldbreedte (na zoom)
+  const k = Math.max(0.90, Math.min(1.00, w / REF_W));
+  return k;
+}
+
+/* ====== >>> NIEUW: scherm-bewuste difficulty & caps <<< ====== */
+/* Kleinere schermen => minder agressieve 'effectieve score' voor ramps */
+function screenDifficultyFactor(){
+  const REF_W = 900;
+  const w = WORLD.w();
+  const f = Math.max(0.80, Math.min(1.00, w / REF_W));
+  return isSmallPhone() ? Math.min(f, 0.85) : f;
+}
+function effScore(){
+  return Math.floor(score * screenDifficultyFactor());
+}
+
+/* Drempel-caps op moeilijkheid — pas deze naar wens aan */
+const DIFF_CAPS = [
+  { score:    0, speedCap: 180, maxSimNear: 4, hunterMaxVx: 220, hunterSpawnChance: 0.55 },
+  { score:  2500, speedCap: 240, maxSimNear: 5, hunterMaxVx: 250, hunterSpawnChance: 0.70 },
+  { score:  5000, speedCap: 300, maxSimNear: 5, hunterMaxVx: 260, hunterSpawnChance: 0.85 }
+];
+function currentCaps(){
+  let sel = DIFF_CAPS[0];
+  for (const c of DIFF_CAPS){
+    if (score >= c.score) sel = c; else break;
+  }
+  return sel;
+}
+
+/* ====== Botsing/Score ====== */
+function circleCircle(ax,ay,ar,bx,by,br){ const dx=ax-bx, dy=ay-by; return (dx*dx+dy*dy)<=((ar+br)*(ar+br)); }
+function incScore(n){
+  score += n;
+  scoreEl.textContent = score;
+  sfx.score();
+
+  // 🔧 Schaalfactor obv wereldbreedte (small screens => iets langzamer)
+  const k = currentSpeedScaling();
+
+  const base     = (BASE_SPEED * EMU_MULT) * k;
+  const perScore = (SPEED_PER_SCORE) * k;
+
+  // >>> CAPS op extra boven base
+  const caps = currentCaps();
+  const maxExtra = Math.round(caps.speedCap * k);
+
+  // Gebruik de EFFECTIEVE score om de ramp te vertragen op kleine schermen
+  const sEff = effScore();
+
+  speed = base + Math.min(maxExtra, Math.round(sEff * perScore));
+}
+function checkCollisions(){
+  if(PLAYER.y-PLAYER.r<=0||PLAYER.y+PLAYER.r>=WORLD.h()) return true;
+  for(const s of seals) if(circleCircle(PLAYER.x,PLAYER.y,PLAYER.r*.9,s.x,s.y,s.r*.9)) return true;
+  for(const h of hunters) if(circleCircle(PLAYER.x,PLAYER.y,PLAYER.r*.9,h.x,h.y,h.r*.9)) return true;
+  return false;
+}
+
+/* ====== Slo‑Mo control & overlay ====== */
+function activateSlowmo(){
+  timeScale=SLOWMO.scale; slowmoLeft=SLOWMO.duration;
+  sfx.power();
+  for(let i=0;i<16;i++) spawnParticle(PLAYER.x,PLAYER.y,'rgba(157,210,255,.9)');
+}
+function endSlowmo(){ timeScale=1; slowmoLeft=0; }
+function drawSlowmoOverlay(){
+  if(timeScale>=1) return;
+  const w=WORLD.w(), h=WORLD.h();
+  const strength=(1-timeScale);
+  ctx.save(); ctx.globalAlpha=.15+.25*strength; ctx.fillStyle='#9dd2ff'; ctx.fillRect(0,0,w,h); ctx.restore();
+  const vg=ctx.createRadialGradient(w/2,h*.62,Math.min(w,h)*.25, w/2,h*.62,Math.max(w,h)*.75);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,'+(0.22*strength)+')');
+  ctx.save(); ctx.fillStyle=vg; ctx.fillRect(0,0,w,h); ctx.restore();
+  const t=elapsed*1.2; const baseR=PLAYER.r*2.6; const alpha=.25*strength;
+  ctx.save(); ctx.strokeStyle='rgba(157,210,255,'+alpha+')'; ctx.lineWidth=Math.max(1, 2 / CAMERA.zoom);
+  for(let i=0;i<2;i++){ const rr=baseR+((t+i*0.6)%2)*60; ctx.beginPath(); ctx.arc(PLAYER.x,PLAYER.y,rr,0,Math.PI*2); ctx.stroke(); }
+  ctx.restore();
+}
+
+/* ====== Conquest & kaart helpers ====== */
+const WIN_SCORE = 10000;
+const CONQUEST_MILESTONES = [0.25,0.50,0.75,1.00];
+let nextConquestIdx = 0;
+
+/* ====== Victory ====== */
+const VICTORY = {
+  active: false,
+  triggered: false,
+  t: 0,
+  duration: 3.5,
+  fill: 0 // geanimeerde kaartvoortgang tijdens victory
+};
+
+const toasts = [];
+function addToast(text){
+  toasts.push({text, t:0, ttl:1.8});
+  if (sfx.milestone) sfx.milestone(); else sfx.power();
+}
+function checkConquestMilestones(progress){
+  if (!Array.isArray(CONQUEST_MILESTONES)) return;
+  if (typeof nextConquestIdx !== 'number') return;
+  if (nextConquestIdx >= CONQUEST_MILESTONES.length) return;
+
+  const target = CONQUEST_MILESTONES[nextConquestIdx];
+  if ((progress || 0) + 1e-9 >= target){
+    const pct = Math.round(target * 100);
+    addToast(`Milestone bereikt: ${pct}% van Greedland!`);
+    const cx = WORLD.w() / 2;
+    const top = WORLD.h() * 0.12;
+    for (let i = 0; i < 36; i++) {
+      spawnParticle(
+        cx + (Math.random() * 80 - 40),
+        top + (Math.random() * 10 - 5),
+        'rgba(52,211,153,.95)'
+      );
+    }
+    nextConquestIdx++;
+  }
+}
+function updateToasts(dt){
+  for(let i=toasts.length-1;i>=0;i--){
+    const m = toasts[i];
+    m.t += dt;
+    if (m.t >= m.ttl) toasts.splice(i,1);
+  }
+}
+function drawToasts(){
+  if (!toasts.length) return;
+  const w = WORLD.w(), h = WORLD.h();
+  ctx.save();
+  ctx.textAlign='center';
+  const f = Math.max(12, Math.min(18, WORLD.h() * 0.025));
+  ctx.font=`700 ${f}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+  for(const m of toasts){
+    const aIn = Math.min(1, m.t/0.18);
+    const aOut = Math.max(0, (m.ttl - m.t)/0.25);
+    const alpha = Math.min(aIn, aOut);
+    const y = h*0.16 - Math.sin(Math.min(1,m.t/m.ttl)*Math.PI)*6;
+    ctx.globalAlpha = 0.85*alpha;
+    ctx.fillStyle='#0b2f47';
+    ctx.fillRect(w/2-220, y-22, 440, 44);
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle='rgba(230,244,255,.9)'; ctx.lineWidth=Math.max(1, 2 / CAMERA.zoom);
+    ctx.strokeRect(w/2-220, y-22, 440, 44);
+    ctx.fillStyle='#e7f1fb';
+    ctx.fillText(m.text, w/2, y+7);
+  }
+  ctx.restore();
+}
+
+/* ====== Confetti ====== */
+const CONFETTI_COLS = ['#ff5252','#ffd740','#69f0ae','#40c4ff','#b388ff','#ff8a80','#ffff8d'];
+
+function spawnConfettiBurst(x, y, n = 120){
+  for(let i=0;i<n;i++){
+    const a = Math.random()*Math.PI*2;
+    const s = rand(180,420);
+    confetti.push({
+      x,y,
+      vx: Math.cos(a)*s,
+      vy: Math.sin(a)*s - rand(120,260),
+      r: rand(3,6),
+      col: CONFETTI_COLS[(Math.random()*CONFETTI_COLS.length)|0],
+      life: rand(2.0,3.5),
+      rot: rand(0,Math.PI*2),
+      vr: rand(-6,6)
+    });
+  }
+}
+function updateConfetti(dt){
+  for(let i=confetti.length-1;i>=0;i--){
+    const c=confetti[i];
+    c.life-=dt;
+    if(c.life<=0){ confetti.splice(i,1); continue; }
+    c.vy+=900*dt;
+    c.x+=c.vx*dt; c.y+=c.vy*dt;
+    c.rot+=c.vr*dt;
+  }
+}
+function drawConfetti(){
+  ctx.save();
+  for(const c of confetti){
+    ctx.save();
+    ctx.translate(c.x,c.y);
+    ctx.rotate(c.rot);
+    ctx.globalAlpha=Math.min(1,c.life/3);
+    ctx.fillStyle=c.col;
+    ctx.fillRect(-c.r/2,-c.r,c.r,c.r*2);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/* ====== Victory overlay ====== */
+function startVictory(){
+  VICTORY.active=true;
+  VICTORY.triggered=true;
+  VICTORY.t=0;
+  VICTORY.fill = Math.max(0.02, Math.min(1, score / WIN_SCORE)); // start bij actuele voortgang (min 2%)
+  spawnConfettiBurst(WORLD.w()/2, WORLD.h()*0.22);
+  if (sfx?.milestone) sfx.milestone();
+}
+
+function drawVictoryOverlay(){
+  const w = WORLD.w();
+  const h = WORLD.h();
+  const msg = "Congratulations, you conquered Greedland!";
+  const f = Math.max(18, Math.min(30, h * 0.035));
+  const padX = 24, padY = 14;
+
+  ctx.save();
+  try {
+    /* 🔒 Isolatie: reset alle gevoelige canvas-state */
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    // Let op: GEEN setTransform(1,0,0,1,0,0) hier, we tekenen in world space met je camera-zoom
+
+    ctx.font = `800 ${f}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+    const tw = ctx.measureText(msg).width;
+    const bw = tw + padX * 2;
+    const bh = f + padY * 2;
+    const bx = (w - bw) / 2;
+    const by = Math.max(16, h * 0.08);
+
+    // (Optioneel) Clip tot het bannerpaneel — voorkomt dat iets erbuiten komt
+    ctx.save();
+    try {
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, UI_STYLE.corner);
+      else ctx.rect(bx, by, bw, bh);
+      ctx.clip();
+
+      // Paneel
+      ctx.fillStyle = UI_STYLE.panelFill;
+      if (ctx.roundRect) {
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, UI_STYLE.corner);
+        ctx.fill();
+      } else {
+        ctx.fillRect(bx, by, bw, bh);
+      }
+
+      // Rand
+      ctx.strokeStyle = UI_STYLE.panelStroke;
+      ctx.lineWidth = UI_STYLE.lineWidthForZoom();
+      if (ctx.roundRect) {
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, UI_STYLE.corner);
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(bx, by, bw, bh);
+      }
+
+      // Tekst
+      ctx.fillStyle = '#e7f1fb';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(msg, w / 2, by + bh / 2);
+    } finally {
+      ctx.restore();
+    }
+  } finally {
+    ctx.restore(); // 🧹 state terug naar vóór de banner
+  }
+}
+
+/* ====== Kaart: poly + bouwers ====== */
+function easeOutCubic(t){ return 1 - Math.pow(1 - t, 3); }
+const GREEDLAND_POLY = [
+  [0.50,0.02],[0.53,0.03],[0.57,0.05],[0.61,0.07],[0.64,0.10],
+  [0.66,0.12],[0.68,0.15],[0.70,0.19],[0.71,0.22],[0.72,0.25],
+  [0.73,0.28],[0.74,0.31],[0.75,0.34],[0.755,0.37],[0.76,0.40],
+  [0.765,0.43],[0.77,0.46],[0.77,0.49],[0.765,0.52],[0.76,0.55],
+  [0.755,0.58],[0.75,0.60],[0.745,0.62],[0.74,0.64],[0.735,0.66],
+  [0.73,0.68],[0.72,0.70],[0.71,0.72],[0.695,0.735],[0.68,0.75],
+  [0.665,0.765],[0.65,0.78],[0.63,0.79],[0.61,0.80],
+  [0.59,0.81],[0.565,0.815],[0.54,0.82],
+  [0.515,0.835],[0.495,0.86],[0.49,0.88],[0.50,0.91],
+  [0.485,0.93],[0.46,0.95],[0.44,0.96],[0.42,0.955],
+  [0.405,0.94],[0.395,0.92],
+  [0.385,0.90],[0.375,0.88],[0.365,0.86],[0.355,0.84],[0.345,0.82],
+  [0.335,0.80],[0.325,0.78],[0.318,0.76],[0.312,0.74],[0.307,0.72],
+  [0.303,0.70],[0.30,0.68],[0.297,0.66],[0.294,0.64],[0.292,0.62],
+  [0.291,0.60],[0.291,0.58],[0.292,0.56],[0.295,0.54],[0.299,0.52],
+  [0.304,0.50],[0.31,0.48],[0.318,0.46],[0.327,0.44],[0.338,0.42],
+  [0.35,0.40],[0.363,0.38],[0.378,0.36],[0.395,0.34],[0.415,0.32],
+  [0.435,0.30],[0.455,0.28],[0.475,0.26],[0.49,0.24],[0.505,0.22],
+  [0.515,0.20],[0.525,0.18],[0.535,0.16],[0.545,0.14],[0.555,0.12],
+  [0.565,0.10],[0.575,0.08],[0.585,0.06],[0.595,0.045],[0.60,0.035],
+  [0.57,0.03],[0.54,0.02]
+];
+function buildPolyPath(ctx, scale, offX, offY){
+  ctx.beginPath();
+  for(let i=0;i<GREEDLAND_POLY.length;i++){
+    const [ux,uy]=GREEDLAND_POLY[i];
+    const x=ux*scale+offX, y=uy*scale+offY;
+    if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }
+  ctx.closePath();
+}
+function polyBBox(poly){
+  const xs = poly.map(p => p[0]);
+  const ys = poly.map(p => p[1]);
+  return { px0: Math.min(...xs), px1: Math.max(...xs), py0: Math.min(...ys), py1: Math.max(...ys) };
+}
+
+/* ====== WorldPan (mini‑map) met bronvulling ====== */
+function drawWorldPan(progress, t){
+  const w = WORLD.w(), h = WORLD.h();
+  const z = easeOutCubic(Math.min(1, t));
+
+  // Achtergrond overlay
+  ctx.save();
+  ctx.fillStyle = `rgba(0,0,0,${0.45 * z})`;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+
+  // Mini‑map kader
+  const mapW = Math.min(w * 0.86, 980);
+  const mapH = Math.min(h * 0.66, 520);
+  const mx = (w - mapW) / 2, my = (h - mapH) / 2;
+
+  ctx.save();
+  ctx.fillStyle = '#0b2f47'; ctx.globalAlpha = 0.92;
+  ctx.fillRect(mx, my, mapW, mapH);
+  ctx.strokeStyle = 'rgba(230,244,255,.8)';
+  ctx.lineWidth = Math.max(1, 2 / CAMERA.zoom);
+  ctx.strokeRect(mx, my, mapW, mapH);
+
+  /* grove landmass placeholders */
+  ctx.fillStyle = '#2f4858';
+  const C = [
+    [[.08,.18],[.24,.22],[.28,.35],[.22,.48],[.14,.52],[.10,.40]],
+    [[.28,.55],[.34,.58],[.38,.70],[.34,.86],[.30,.82],[.26,.68]],
+    [[.46,.22],[.52,.24],[.56,.26],[.56,.32],[.50,.34],[.44,.30]],
+    [[.52,.36],[.56,.40],[.58,.58],[.52,.72],[.46,.64],[.46,.46]],
+    [[.58,.26],[.82,.30],[.86,.38],[.76,.44],[.64,.42],[.60,.34]],
+    [[.82,.70],[.88,.74],[.86,.82],[.78,.80]]
+  ];
+  for (const poly of C){
+    ctx.beginPath();
+    poly.forEach(([ux,uy], i) => {
+      const x = mx + ux * mapW;
+      const y = my + uy * mapH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* Greedland shape */
+  const gx0 = mx + mapW * 0.52, gy0 = my + mapH * 0.08;
+  const gsize = Math.min(mapW, mapH) * 0.20;
+
+  const { px0, px1, py0, py1 } = polyBBox(GREEDLAND_POLY);
+  const polyW = px1 - px0, polyH = py1 - py0;
+  const scale = gsize / Math.max(polyW, polyH);
+  const offX = gx0 - ((px0 + px1) / 2) * scale;
+  const offY = gy0 - ((py0 + py1) / 2) * scale;
+
+  // Basisvorm + clip (donker land)
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#2f4858';
+  buildPolyPath(ctx, scale, offX, offY);
+  ctx.fill();
+  ctx.clip();
+
+  // === Groene vulling ZONDER blending (source-over) ===
+  const mini = Math.max(0, Math.min(1, progress));
+  const bboxTop = py0 * scale + offY, bboxBot = py1 * scale + offY;
+  const hShape = bboxBot - bboxTop;
+  const yCapTop = bboxBot - hShape * mini;
+
+  const gradMini = ctx.createLinearGradient(0, bboxBot, 0, bboxTop);
+  gradMini.addColorStop(0.00, '#39FF14');
+  gradMini.addColorStop(0.38, '#00C853');
+  gradMini.addColorStop(1.00, '#B9F6CA');
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = gradMini;
+  ctx.fillRect(mx, yCapTop, mapW, hShape * mini + 2);
+  ctx.restore();
+
+  // Frontline
+  ctx.save();
+  ctx.globalAlpha = 0.98;
+  ctx.strokeStyle = '#F8FEFF';
+  ctx.lineWidth = Math.max(1, 2 / CAMERA.zoom);
+  ctx.beginPath();
+  ctx.moveTo(mx, yCapTop);
+  ctx.lineTo(mx + mapW, yCapTop);
+  ctx.stroke();
+  ctx.restore();
+
+  // Halo/glow onder frontline
+  const glowH2 = Math.max(6, Math.min(16, hShape * 0.05));
+  const glow2 = ctx.createLinearGradient(0, yCapTop, 0, yCapTop + glowH2);
+  glow2.addColorStop(0.00, 'rgba(255,255,255,0.35)');
+  glow2.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = glow2;
+  ctx.fillRect(mx, yCapTop, mapW, glowH2);
+  ctx.restore();
+
+  // Shimmer
+  ctx.save();
+  ctx.globalAlpha = 0.12;
+  ctx.translate(0, (elapsed * 18) % 10);
+  ctx.fillStyle = 'rgba(240,255,250,1)';
+  for (let y = yCapTop; y < bboxBot; y += 12) {
+    ctx.fillRect(mx, y, mapW, 2);
+  }
+  ctx.restore();
+  // Clip klaar
+  ctx.restore();
+
+  // Contour rondom Greedland
+  ctx.save();
+  ctx.strokeStyle = 'rgba(230,244,255,.7)';
+  ctx.lineWidth = Math.max(1, 2 / CAMERA.zoom);
+  buildPolyPath(ctx, scale, offX, offY);
+  ctx.stroke();
+  ctx.restore();
+
+  // Pulsende target cirkels
+  const cx = gx0, cy = gy0;
+  const pulse = 1 + Math.sin(elapsed * 3) * 0.06;
+  ctx.globalAlpha = 0.9;
+  ctx.strokeStyle = 'rgba(157,210,255,0.9)';
+  ctx.lineWidth = Math.max(1, 2 / CAMERA.zoom);
+  ctx.beginPath(); ctx.arc(cx, cy, 18 * pulse, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, 32 * pulse, 0, Math.PI * 2); ctx.stroke();
+
+  // Lijn en dot van source → Greedland
+  const sx = mx + mapW * 0.16, sy = my + mapH * 0.50;
+  const px = sx + (cx - sx) * z, py = sy + (cy - sy) * z;
+  ctx.strokeStyle = 'rgba(230,244,255,0.6)';
+  ctx.setLineDash([6, 6]); ctx.lineDashOffset = (1 - z) * 24;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(px, py); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#e7f1fb';
+  ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+
+  // Percentage label
+  const pct = Math.round(progress * 100);
+  ctx.textAlign = 'center';
+  const f = Math.max(12, Math.min(18, h * 0.025));
+  ctx.font = `700 ${f}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+  ctx.fillStyle = '#e7f1fb';
+  ctx.fillText(`Target: Conquer Greedland — Progress : ${pct}%`, mx + mapW / 2, my + mapH + 36);
+
+  ctx.restore();
+}
+
+/* ====== Zoom‑kaart ====== */
+function drawGreedlandMap(progress = 0, t = 1) {
+  const w = WORLD.w(), h = WORLD.h();
+
+  /* Achtergrond-overlay (niet dimmen tijdens victory) */
+  if (!(window.VICTORY && VICTORY.active)) {
+    ctx.save();
+    ctx.fillStyle = `rgba(0,0,0,${0.45 * Math.min(1, t * 1.2)})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  /* Zoom / kaartpositie */
+  const z = lerp(0.22, 1.0, easeOutCubic(t));
+  const size = Math.min(w, h) * 0.68 * z;
+  const cx = w * 0.72;
+  const cy = h * 0.50;
+
+  // Bounds
+  MAP_BOUNDS.left   = cx - size;
+  MAP_BOUNDS.right  = cx + size;
+  MAP_BOUNDS.top    = cy - size;
+  MAP_BOUNDS.bottom = cy + size;
+
+  /* Polygon schaal */
+  const xs = GREEDLAND_POLY.map(p => p[0]);
+  const ys = GREEDLAND_POLY.map(p => p[1]);
+  const px0 = Math.min(...xs), px1 = Math.max(...xs);
+  const py0 = Math.min(...ys), py1 = Math.max(...ys);
+
+  const polyW = px1 - px0, polyH = py1 - py0;
+  const scale = size / Math.max(polyW, polyH);
+  const offX = cx - ((px0 + px1) / 2) * scale;
+  const offY = cy - ((py0 + py1) / 2) * scale;
+
+  const prog = Math.max(0, Math.min(1, progress));
+  const bboxTop = py0 * scale + offY;
+  const bboxBot = py1 * scale + offY;
+
+  /* Basis landmassa + contour */
+  ctx.save();
+  buildPolyPath(ctx, scale, offX, offY);
+  ctx.fillStyle = '#2f4858';
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(230,244,255,0.95)';
+  ctx.lineWidth = Math.max(1, 3 / CAMERA.zoom);
+  buildPolyPath(ctx, scale, offX, offY);
+  ctx.stroke();
+  ctx.restore();
+
+  /* Percentage tekst */
+  ctx.save();
+  ctx.fillStyle = '#e7f1fb';
+  ctx.textAlign = 'center';
+  ctx.font = `700 ${Math.max(12, Math.min(18, h * 0.025))}px system-ui`;
+  ctx.fillText(`Greedland conquered: ${Math.round(prog * 100)}%`, cx, cy + size * 0.62);
+  ctx.restore();
+
+  /* Game over panelen links */
+  (() => {
+    function drawUiPanel(x, y, w, h) {
+      ctx.save();
+      ctx.fillStyle = UI_STYLE.panelFill;
+      ctx.strokeStyle = UI_STYLE.panelStroke;
+      ctx.lineWidth = UI_STYLE.lineWidthForZoom();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, UI_STYLE.corner);
+      else { ctx.beginPath(); ctx.rect(x, y, w, h); }
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    const margin = 16, padX = 14, padY = 10, gutter = 12;
+    const baseFont = Math.max(14, Math.min(22, h * 0.03));
+    const mapLeft = cx - size;
+    const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+    const line1 = 'Game Over';
+    const line2 = isTouch ? 'Tap to start again' : 'Click to start again';
+
+    ctx.save();
+    ctx.font = `800 ${baseFont}px system-ui`;
+    const rw = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + padX * 2;
+    const rh = baseFont * 2 + padY * 2 + 6;
+
+    const scoreTitle = 'Score';
+    const scoreLine1 = `Current score: ${score}`;
+    const scoreLine2 = `High Score: ${best}`;
+    const sw = Math.max(
+      ctx.measureText(scoreTitle).width,
+      ctx.measureText(scoreLine1).width,
+      ctx.measureText(scoreLine2).width
+    ) + padX * 2;
+    const sh = baseFont * 2.4 + padY * 2;
+    ctx.restore();
+
+    let restartX = Math.max(margin, mapLeft - margin - rw);
+    let restartY = Math.max(margin, Math.min(cy - rh / 2, h - margin - rh));
+    let scoreX = Math.max(margin, mapLeft - margin - sw);
+    let scoreY = Math.max(margin, restartY - gutter - sh);
+
+    drawUiPanel(scoreX, scoreY, sw, sh);
+    drawUiPanel(restartX, restartY, rw, rh);
+
+    ctx.save();
+    ctx.fillStyle = '#e7f1fb';
+    ctx.textAlign = 'left';
+    ctx.font = `800 ${baseFont}px system-ui`;
+    ctx.fillText('Score', scoreX + padX, scoreY + padY + baseFont);
+    ctx.font = `700 ${baseFont * 0.8}px system-ui`;
+    ctx.fillText(scoreLine1, scoreX + padX, scoreY + padY + baseFont * 2);
+    ctx.fillText(scoreLine2, scoreX + padX, scoreY + padY + baseFont * 2.8);
+    ctx.font = `800 ${baseFont}px system-ui`;
+    ctx.fillText(line1, restartX + padX, restartY + padY + baseFont);
+    ctx.font = `600 ${baseFont * 0.9}px system-ui`;
+    ctx.fillText(line2, restartX + padX, restartY + padY + baseFont * 2.2);
+    ctx.restore();
+
+    mapRestartBtn.x = restartX;
+    mapRestartBtn.y = restartY;
+    mapRestartBtn.w = rw;
+    mapRestartBtn.h = rh;
+    mapRestartBtn.visible = true;
+  })();
+/* ===== LAATSTE PASS: clip + groene vulling + frontline ===== */
+ctx.save();
+buildPolyPath(ctx, scale, offX, offY);
+ctx.clip();
+
+/* 🔒 Belangrijk: schone compositing/alpha binnen deze clip */
+ctx.globalCompositeOperation = 'source-over';
+ctx.globalAlpha = 1;
+
+/* Gradient voor vulling */
+const gradFinal = ctx.createLinearGradient(0, bboxBot, 0, bboxTop);
+gradFinal.addColorStop(0.00, '#39FF14');
+gradFinal.addColorStop(0.38, '#00C853');
+gradFinal.addColorStop(1.00, '#B9F6CA');
+
+/* Band-hoogte/positie */
+const shapeH = (py1 * scale + offY) - (py0 * scale + offY);
+const minBand = Math.max(8, Math.round(Math.max(1, 2 / CAMERA.zoom) * 6));
+const bandHeight = Math.max(minBand, Math.round(shapeH * prog));
+const yTop = (py1 * scale + offY) - bandHeight;
+const isFull = (prog >= 1 - 1e-9);
+
+let yFill = Math.floor(yTop);
+let hFill = Math.ceil(bandHeight);
+
+if (isFull) {
+  const top2 = py0 * scale + offY;
+  const bot2 = py1 * scale + offY;
+  yFill = Math.floor(top2) - 1;
+  hFill = Math.ceil(bot2 - top2) + 2;
+}
+
+/* Vulling */
+ctx.fillStyle = gradFinal;
+ctx.fillRect(cx - size, yFill, size * 2, hFill);
+
+/* Frontline + glow + shimmer (alleen als niet 100%) */
+if (!isFull) {
+  ctx.strokeStyle = '#F8FEFF';
+  ctx.lineWidth = Math.max(1, 3 / CAMERA.zoom);
+  ctx.beginPath();
+  ctx.moveTo(cx - size, yTop);
+  ctx.lineTo(cx + size, yTop);
+  ctx.stroke();
+
+  const glowH = Math.max(10, Math.min(shapeH * 0.06, 28));
+  const glow = ctx.createLinearGradient(0, yTop, 0, yTop + glowH);
+  glow.addColorStop(0.0, 'rgba(255,255,255,0.35)');
+  glow.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx - size, yTop, size * 2, glowH);
+
+  ctx.globalAlpha = 0.14;                      // shimmer alpha lokaal
+  ctx.translate(0, (elapsed * 18) % 10);
+  ctx.fillStyle = 'rgba(240,255,250,1)';
+  for (let y = yTop; y < (py1 * scale + offY); y += 12) {
+    ctx.fillRect(cx - size, y, size * 2, 2);
+  }
+}
+
+ctx.restore();
+
+}
+
+/* === GAME OVER: canvas-restartknop geometrie + helpers === */
+let mapRestartBtn = { x:0, y:0, w:0, h:0, visible:false };
+
+/* Wereldcoördinaat voor muis/touch (1 CSS px = 1 world unit) */
+function eventToWorldPoint(e){
+  const rect = canvas.getBoundingClientRect();
+  let cx, cy;
+  if (e.touches && e.touches[0]){
+    cx = e.touches[0].clientX; cy = e.touches[0].clientY;
+  } else {
+    cx = e.clientX; cy = e.clientY;
+  }
+  const xCss = cx - rect.left;
+  const yCss = cy - rect.top;
+  return { x: xCss / CAMERA.zoom, y: yCss / CAMERA.zoom };
+}
+function isInsideRestartBtn(pt){
+  if (!mapRestartBtn.visible) return false;
+  const {x,y,w,h} = mapRestartBtn;
+  return (pt.x >= x && pt.x <= x+w && pt.y >= y && pt.y <= y+h);
+}
+
+/* ====== Flow ====== */
+function resetGame(){
+  score=0; elapsed=0; spawnTimer=0;
+  speed=BASE_SPEED;
+  seals.length=0; hunters.length=0; powerups.length=0; particles.length=0; snow.length=0; confetti.length=0;
+  VICTORY.active=false; VICTORY.triggered=false; VICTORY.t=0; VICTORY.fill=0;
+  timeScale=1; slowmoLeft=0; slowmoCharges=0; slowmoCooldown=0;
+  themeBlend=0;
+
+  const w = WORLD.w(), h = WORLD.h();
+  PLAYER.x = Math.round(w * 0.14);
+  PLAYER.y = Math.round(h * 0.45);
+  PLAYER.vy=0; PLAYER.rot=0;
+
+  scoreEl.textContent='0';
+  puSpawnTimer=rand(10,16);
+  bergTimer=rand(12,22);
+  hunterTimer=rand(HUNTER_CFG.spawnMin,HUNTER_CFG.spawnMax);
+  nextConquestIdx=0;
+
+  toasts.length=0;
+  initSnow();
+
+  /* >>> Optioneel: kleine schermen iets meer ademruimte */
+  if (isSmallPhone()){
+    SPAWN.minGapY = Math.max(SPAWN.minGapY, 80);
+    SPAWN.nearSpanX = Math.max(520, SPAWN.nearSpanX - 40);
+  }
+
+  if (conquestHud) conquestHud.style.display='none';
+  if (conquestHudPct) conquestHudPct.textContent = '0%';
+  if (conquestPctEl) conquestPctEl.textContent = '0%';
+  if (victoryLine) victoryLine.style.display = 'none';
+  if (slowmoBtn) slowmoBtn.style.display = 'none';
+  if (slowmoBadge) slowmoBadge.style.display = 'none';
+  if (hunterHud) hunterHud.style.display = 'none';
+
+  mapAnim.active = false; mapAnim.phase = 'world'; mapAnim.t = 0;
+
+  mapRestartBtn.visible = false;
+
+  drawGreedlandMap._smooth = 0;
+  drawGreedlandMap._prev = 0;
+}
+function hardReset(){
+  if (overlay) overlay.style.display='none';
+  if (menu) menu.style.display='none';
+  if (pausedPanel) pausedPanel.style.display='none';
+  if (gameoverPanel) gameoverPanel.style.display='none';
+
+  resetGame();
+  state = STATE.PLAY;
+  sfx.start();
+
+  document.body.classList.remove('no-blur');
+  document.body.classList.remove('map-on-top');
+  mapRestartBtn.visible = false;
+
+  resizeCanvasNow();
+  scheduleComputeZoom();
+  scheduleResize();
+}
+function startGame(){
+  sfx.start();
+  overlay.style.display='none';
+  menu.style.display='none';
+  pausedPanel.style.display='none';
+  gameoverPanel.style.display='none';
+  document.body.classList.remove('map-on-top');
+  mapRestartBtn.visible = false;
+  resetGame();
+  state=STATE.PLAY;
+}
+function pauseGame(){
+  if(state!==STATE.PLAY) return;
+  state=STATE.PAUSE;
+  overlay.style.display='grid';
+  pausedPanel.style.display='block';
+  sfx.pause();
+}
+function resumeGame(){
+  if(state!==STATE.PAUSE) return;
+  state=STATE.PLAY;
+  overlay.style.display='none';
+  pausedPanel.style.display='none';
+  sfx.resume();
+}
+function endGame(){
+  state=STATE.GAMEOVER;
+  overlay.style.display='grid';
+  gameoverPanel.style.display='block';
+  finalScoreEl.textContent=score;
+  if(score>best){ best=score; localStorage.setItem('flappy_explorer_best',best); }
+  bestEl.textContent=best; finalBestEl.textContent=best;
+
+  const conquest = Math.min(1, score / WIN_SCORE);
+  const pct = Math.round(conquest * 100);
+  if (conquestPctEl) conquestPctEl.textContent = pct + '%';
+  if (victoryLine) victoryLine.style.display = (conquest >= 1 ? 'block' : 'none');
+
+  drawGreedlandMap._smooth = 0;
+  drawGreedlandMap._prev = 0;
+
+  mapAnim.active = true;
+  mapAnim.phase = 'world';
+  mapAnim.t = 0;
+
+  document.body.classList.add('map-on-top');
+
+  if (conquestHud) conquestHud.style.display='none';
+  if (slowmoBadge) slowmoBadge.style.display='none';
+  if (slowmoBtn) slowmoBtn.style.display='none';
+  if (hunterHud) hunterHud.style.display='none';
+  if (restartBtn) restartBtn.style.display = 'none';
+
+  if (conquest >= 1) {
+    if (sfx?.milestone) sfx.milestone();
+  } else {
+    sfx.hit();
+  }
+  timeScale=1;
+  slowmoLeft=0;
+
+  try { if (isSmallPhone()) document.body.classList.add('no-blur'); } catch {}
+
+  mapRestartBtn.visible = true;
+
+  resizeCanvasNow();
+  scheduleComputeZoom();
+  scheduleResize();
+}
+
+/* Slo‑Mo activatie helper */
+function tryActivateSlowmo(){
+  if(state===STATE.PLAY && slowmoCharges>0 && slowmoCooldown<=0 && slowmoLeft<=0){
+    activateSlowmo();
+    slowmoCharges--;
+    slowmoCooldown = SLOWMO_COOLDOWN;
+    return true;
+  }
+  return false;
+}
+
+/* ====== Helper: unified voortgang ====== */
+function getConquestProgress() {
+  if (VICTORY.active) return VICTORY.fill;
+  return Math.min(1, score / WIN_SCORE);
+}
+
+/* ====== Input ====== */
+function doFlap(){
+  if(state===STATE.MENU){ startGame(); return; }
+  if(state===STATE.PAUSE){ resumeGame(); return; }
+  if(state===STATE.GAMEOVER){ return; }
+  PLAYER.vy=FLAP_V; sfx.flap();
+  for(let i=0;i<4;i++) spawnParticle(PLAYER.x-PLAYER.r,PLAYER.y+rand(-6,6),'rgba(174,223,255,.7)');
+}
+
+// Keyboard
+addEventListener('keydown',(e)=>{
+  if(e.code==='Space' || e.code==='Enter'){
+    e.preventDefault();
+    if (state !== STATE.GAMEOVER) doFlap();
+  }
+  else if(e.code==='KeyP'){ e.preventDefault(); if(state===STATE.PLAY) pauseGame(); else if(state===STATE.PAUSE) resumeGame(); }
+  else if(e.code==='KeyH'){ e.preventDefault(); if(state===STATE.PLAY) spawnHunter(); }
+  else if(e.code==='KeyR'){ e.preventDefault(); hardReset(); }
+  else if(e.code==='ShiftLeft'||e.code==='ShiftRight'||e.code==='ControlLeft'||e.code==='ControlRight'){
+    if(tryActivateSlowmo()) e.preventDefault();
+  }
+});
+
+// Mouse
+addEventListener('mousedown', (e) => {
+  const el = e.target;
+  if (el && el.closest && el.closest('.panel')) return;
+
+  if (state === STATE.GAMEOVER) {
+    const pt = eventToWorldPoint(e);
+    if (isInsideRestartBtn(pt)) {
+      e.preventDefault();
+      e.stopPropagation();
+      hardReset();
+    }
+    return;
+  }
+  doFlap();
+});
+
+// Hover cursor voor knop tijdens GAMEOVER
+addEventListener('mousemove', (e) => {
+  if (state !== STATE.GAMEOVER) { canvas.style.cursor = 'crosshair'; return; }
+  const pt = eventToWorldPoint(e);
+  canvas.style.cursor = isInsideRestartBtn(pt) ? 'pointer' : 'default';
+});
+
+// Overlay achtergrond: nooit herstarten
+if (overlay) {
+  overlay.addEventListener('mousedown', (e)=>{
+    if (state===STATE.GAMEOVER) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+  });
+}
+
+/* Touch */
+addEventListener('touchstart',(e)=>{
+  const target = e.target;
+
+  if (target && target.closest && target.closest('#slowmoBtn')) {
+    e.preventDefault();
+    tryActivateSlowmo();
+    return;
+  }
+
+  if (state === STATE.GAMEOVER) {
+    e.preventDefault();
+    const pt = eventToWorldPoint(e);
+    if (isInsideRestartBtn(pt)) {
+      hardReset();
+    }
+    return;
+  }
+
+  if (state===STATE.PLAY && e.touches && e.touches.length>=2) {
+    e.preventDefault();
+    if (tryActivateSlowmo()) return;
+  }
+
+  e.preventDefault();
+  doFlap();
+},{passive:false});
+
+/* Knoppen */
+startBtn.onclick=()=>startGame();
+restartBtn.onclick=(e)=>{ e.preventDefault(); hardReset(); };
+
+/* ====== Main loop ====== */
+let last=performance.now();
+let mapAnim={ active:false, phase:'world', t:0 };
+
+/* Helpers voor harpoen telegraph */
+function isOnScreen(x, y, r=0){
+  return x + r >= 0 && x - r <= WORLD.w() && y + r >= 0 && y - r <= WORLD.h();
+}
+function drawEdgeArrow(side, y, alpha=1){
+  const pad = 8, size = 14;
+  const w = WORLD.w(), h = WORLD.h();
+  const clampedY = Math.max(22, Math.min(h - 22, y));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(157,210,255,1)';
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  const Z = (typeof CAMERA !== 'undefined' && CAMERA.zoom) ? CAMERA.zoom : 1;
+  ctx.lineWidth = Math.max(1, 2 / Z);
+
+  if (side === 'right'){
+    const x = w - pad - size;
+    ctx.beginPath();
+    ctx.moveTo(x, clampedY);
+    ctx.lineTo(x + size, clampedY - size);
+    ctx.lineTo(x + size, clampedY + size);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  } else if (side === 'left'){
+    const x = pad + size;
+    ctx.beginPath();
+    ctx.moveTo(x, clampedY);
+    ctx.lineTo(x - size, clampedY - size);
+    ctx.lineTo(x - size, clampedY + size);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function frame(){
+  try {
+    const now=performance.now();
+    let raw=(now-last)/1000; last=now; raw=Math.min(raw,.033);
+
+    const dtWorld=raw*timeScale;
+    const dtPlayer=raw;
+
+    const target=targetBlendFromScore(score), rate=.9;
+    themeBlend=lerp(themeBlend,target,1-Math.pow(1-rate,dtWorld));
+
+    /* WORLD snapshot voor dit frame */
+    safeWorldSnapshot();
+
+    /* DPI-safe clear */
+    ctx.save();
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    /* Re-apply DPR + zoom */
+    applyViewTransform();
+    ctx.save();
+
+    mapRestartBtn.visible = false;
+
+    drawBackground(elapsed);
+
+    if(state===STATE.PLAY){
+      elapsed+=dtWorld;
+
+      if(slowmoLeft>0){ slowmoLeft-=raw; if(slowmoLeft<=0) endSlowmo(); }
+      if(slowmoCooldown>0) slowmoCooldown-=raw;
+
+      PLAYER.vy+=G*dtPlayer; PLAYER.y+=PLAYER.vy*dtPlayer; PLAYER.rot=clamp(PLAYER.vy/700,-.5,.7);
+
+      updateSeals(dtWorld);
+      updatePowerups(dtWorld,raw);
+      updateHunters(dtWorld,raw);
+
+      const runProgressInPlay = Math.min(1, score / WIN_SCORE);
+      if (conquestHud){
+        conquestHud.style.display = 'inline-block';
+        conquestHud.classList.toggle('badge-success', runProgressInPlay > 0);
+        conquestHudPct.textContent = Math.round(runProgressInPlay*100) + '%';
+      }
+      
+      // VICTORY trigger
+      if (runProgressInPlay >= 1 && !VICTORY.triggered) {
+        endGame();
+        startVictory();
+      }
+      if(checkCollisions()) endGame();
+    }
+
+    drawSeals();
+    drawPowerups();
+    drawHunters();
+
+    for (const h of hunters){
+      const offscreen = !isOnScreen(h.x, h.y, h.r);
+      const comingFromRight = h.x > WORLD.w();
+      if (comingFromRight && (offscreen || h.warn > 0)) {
+        const warnFrac = Math.max(0, h.warn) / HUNTER_CFG.warnTime;
+        const pulse = 0.6 + 0.4 * Math.abs(Math.sin(elapsed * 6));
+        const alpha = Math.max(0.35, Math.max(warnFrac, 0.6) * pulse);
+        drawEdgeArrow('right', h.y, alpha);
+      }
+    }
+
+    drawPlayer(PLAYER);
+    updateParticles(dtWorld);
+    drawParticles();
+    drawSlowmoOverlay();
+
+    updateToasts(raw);
+    drawToasts();
+
+    // Victory-kaart-progress animeren
+    if (VICTORY.active) {
+      const secondsToFill = 1.0;
+      VICTORY.fill = Math.min(1, VICTORY.fill + (raw / secondsToFill));
+    }
+
+    // Map-animatie: WORLD -> ZOOM
+    if (mapAnim.active){
+      if (mapAnim.phase === 'world'){
+        mapAnim.t = Math.min(1, mapAnim.t + raw * 0.8);
+        const runProgress = getConquestProgress();
+        drawWorldPan(runProgress, mapAnim.t);
+        if (mapAnim.t >= 1){
+          mapAnim.phase = 'zoom';
+          mapAnim.t = 0;
+          drawGreedlandMap._smooth = 0;
+          drawGreedlandMap._prev = 0;
+        }
+      } else {
+        mapAnim.t = Math.min(1, mapAnim.t + raw * 0.8);
+        const runProgress = getConquestProgress();
+        drawGreedlandMap(runProgress, mapAnim.t);
+      }
+    }
+
+    // Victory overlay & confetti (bovenop kaart)
+    if (VICTORY.active) {
+      drawVictoryOverlay();
+      VICTORY.t += raw;
+      if (VICTORY.t <= VICTORY.duration) {
+        updateConfetti(dtWorld);
+        drawConfetti();
+      }
+    }
+
+    ctx.restore();
+
+    // Slo‑Mo knop (DOM)
+    if (slowmoBtn) {
+      if (state===STATE.PLAY) {
+        slowmoBtn.style.display = 'inline-block';
+        if (slowmoCount) slowmoCount.textContent = `x${slowmoCharges}`;
+        const can = (slowmoCharges>0 && slowmoLeft<=0 && slowmoCooldown<=0);
+        slowmoBtn.style.opacity = can ? '1' : '0.6';
+        slowmoBtn.setAttribute('aria-pressed', String(slowmoLeft>0));
+        slowmoBtn.disabled = !can;
+      } else {
+        slowmoBtn.style.display = 'none';
+      }
+    }
+  } catch(err){
+    console.error('frame error', err);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ====== Start & misc ====== */
+overlay.style.display='grid';
+addEventListener('keydown',(e)=>{ if(e.code==='Space') e.preventDefault(); },{passive:false});
+if(!CanvasRenderingContext2D.prototype.roundRect){
+  CanvasRenderingContext2D.prototype.roundRect=function(x,y,w,h,r){
+    r=Math.min(r,w/2,h/2); this.beginPath(); this.moveTo(x+r,y);
+    this.arcTo(x+w,y,x+w,y+h,r); this.arcTo(x+w,y+h,x,y+h,r);
+    this.arcTo(x,y+h,x,y,r); this.arcTo(x,y,x+w,y,r); this.closePath();
+  }
+}
+
+/* Bonus: pause bij tab-blur */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && state === STATE.PLAY) {
+    pauseGame();
+  }
+});
+</script>
+</body>
+</html>
